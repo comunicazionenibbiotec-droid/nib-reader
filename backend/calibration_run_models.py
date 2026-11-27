@@ -1,0 +1,12 @@
+import uuid
+from datetime import datetime,timezone
+from sqlalchemy import DateTime,Float,ForeignKey,Integer,String,Text,UniqueConstraint,Uuid
+from sqlalchemy.orm import Mapped,mapped_column
+from database import Base
+def now():return datetime.now(timezone.utc)
+class CalibrationRun(Base):
+ __tablename__='calibration_runs';id:Mapped[uuid.UUID]=mapped_column(Uuid(as_uuid=True),primary_key=True,default=uuid.uuid4);code:Mapped[str]=mapped_column(String(80),unique=True,index=True);analyte_mode:Mapped[str]=mapped_column(String(10));lot_id:Mapped[uuid.UUID|None]=mapped_column(ForeignKey('qms_lots.id',ondelete='RESTRICT'),nullable=True);total_points:Mapped[int]=mapped_column(Integer);default_replicates:Mapped[int]=mapped_column(Integer);status:Mapped[str]=mapped_column(String(30),default='DRAFT');created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now);updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now,onupdate=now)
+class CalibrationRunPoint(Base):
+ __tablename__='calibration_run_points';__table_args__=(UniqueConstraint('run_id','point_number'),);id:Mapped[uuid.UUID]=mapped_column(Uuid(as_uuid=True),primary_key=True,default=uuid.uuid4);run_id:Mapped[uuid.UUID]=mapped_column(ForeignKey('calibration_runs.id',ondelete='CASCADE'),index=True);point_number:Mapped[int]=mapped_column(Integer);replicates:Mapped[int]=mapped_column(Integer);psa_concentration:Mapped[float|None]=mapped_column(Float);zinc_concentration:Mapped[float|None]=mapped_column(Float);unit:Mapped[str]=mapped_column(String(20),default='ug/mL');external_code:Mapped[str|None]=mapped_column(String(80))
+class CalibrationRunAcquisition(Base):
+ __tablename__='calibration_run_acquisitions';__table_args__=(UniqueConstraint('point_id','replicate_number'),);id:Mapped[uuid.UUID]=mapped_column(Uuid(as_uuid=True),primary_key=True,default=uuid.uuid4);point_id:Mapped[uuid.UUID]=mapped_column(ForeignKey('calibration_run_points.id',ondelete='CASCADE'),index=True);replicate_number:Mapped[int]=mapped_column(Integer);record_id:Mapped[uuid.UUID]=mapped_column(ForeignKey('test_records.id',ondelete='RESTRICT'),unique=True,index=True);optical_psa_score:Mapped[int|None]=mapped_column(Integer);optical_zinc_score:Mapped[int|None]=mapped_column(Integer);created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
