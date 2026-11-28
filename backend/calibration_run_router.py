@@ -1,33 +1,63 @@
 import uuid
-from fastapi import APIRouter,Depends,HTTPException
+from fastapi import APIRouter,Depends,HTTPException,Query,status
 from pydantic import BaseModel,Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from database import get_db
-from calibration_run_models import *
+from calibration_run_models import CalibrationRun,CalibrationRunPoint,CalibrationRunAcquisition
 from record_models import TestRecord
 router=APIRouter(prefix='/calibration-runs',tags=['calibration-runs'])
-class RunIn(BaseModel):code:str=Field(min_length=1,max_length=80);analyte_mode:str=Field(pattern='^(upsa|uzinc|both)$');lot_id:uuid.UUID|None=None;total_points:int=Field(ge=1,le=50);default_replicates:int=Field(ge=1,le=10)
+class RunIn(BaseModel):code:str=Field(min_length=1,max_length=80);analyte_mode:str=Field(pattern='^(upsa|uzinc)$');lot_id:uuid.UUID|None=None;total_points:int=Field(ge=1,le=50);default_replicates:int=Field(ge=1,le=10)
 class PointIn(BaseModel):point_number:int=Field(ge=1,le=50);replicates:int=Field(ge=1,le=10);psa_concentration:float|None=Field(default=None,ge=0);zinc_concentration:float|None=Field(default=None,ge=0);unit:str='ug/mL';external_code:str|None=None
-class LinkIn(BaseModel):point_number:int;replicate_number:int;record_id:uuid.UUID
-@router.post('')
+class LinkIn(BaseModel):point_number:int=Field(ge=1);replicate_number:int=Field(ge=1,le=10);record_id:uuid.UUID;source:str=Field(default='READER',pattern='^(READER|MANUAL_LINK)$')
+def run(db,code):
+ r=db.scalar(select(CalibrationRun).where(CalibrationRun.code==code))
+ if not r:raise HTTPException(404,'Sessione non trovata')
+ return r
+def point(db,r,n):return db.scalar(select(CalibrationRunPoint).where(CalibrationRunPoint.run_id==r.id,CalibrationRunPoint.point_number==n))
+def rec_dict(x):
+ raw=x.raw_record or {};return {'id':str(x.id),'sample_code':x.sample_code,'captured_at':x.captured_at,'calibration_code':x.calibration_code,'calibration_analyte':x.calibration_analyte,'replicate_number':x.replicate_number,'optical_psa_score':x.optical_psa_score_0_4,'optical_zinc_score':x.optical_zinc_score_0_4,'image_status':x.image_storage_status,'image_filename':x.image_filename,'zinc_red_excess':x.zinc_red_excess,'psa_area_t_c_ratio':x.psa_area_t_c_ratio,'raw_record':raw}
+@router.post('',status_code=201)
 def create(x:RunIn,db:Session=Depends(get_db)):
  if db.scalar(select(CalibrationRun).where(CalibrationRun.code==x.code)):raise HTTPException(409,'Codice già esistente')
  r=CalibrationRun(**x.model_dump());db.add(r);db.commit();return x.model_dump()
 @router.get('/{code}')
 def get(code:str,db:Session=Depends(get_db)):
- r=db.scalar(select(CalibrationRun).where(CalibrationRun.code==code));
- if not r:raise HTTPException(404,'Sessione non trovata')
- pts=list(db.scalars(select(CalibrationRunPoint).where(CalibrationRunPoint.run_id==r.id).order_by(CalibrationRunPoint.point_number)));return {'code':r.code,'analyte_mode':r.analyte_mode,'lot_id':r.lot_id,'total_points':r.total_points,'default_replicates':r.default_replicates,'status':r.status,'points':[{'point_number':p.point_number,'replicates':p.replicates,'psa_concentration':p.psa_concentration,'zinc_concentration':p.zinc_concentration,'unit':p.unit,'external_code':p.external_code} for p in pts]}
+ r=run(db,code);pts=list(db.scalars(select(CalibrationRunPoint).where(CalibrationRunPoint.run_id==r.id).order_by(CalibrationRunPoint.point_number)));return {'code':r.code,'analyte_mode':r.analyte_mode,'lot_id':r.lot_id,'total_points':r.total_points,'default_replicates':r.default_replicates,'status':r.status,'points':[{'point_number':p.point_number,'replicates':p.replicates,'psa_concentration':p.psa_concentration,'zinc_concentration':p.zinc_concentration,'unit':p.unit,'external_code':p.external_code} for p in pts]}
 @router.put('/{code}/points/{n}')
-def point(code:str,n:int,x:PointIn,db:Session=Depends(get_db)):
- r=db.scalar(select(CalibrationRun).where(CalibrationRun.code==code));
- if not r:raise HTTPException(404,'Sessione non trovata')
- p=db.scalar(select(CalibrationRunPoint).where(CalibrationRunPoint.run_id==r.id,CalibrationRunPoint.point_number==n)) or CalibrationRunPoint(run_id=r.id,point_number=n);[setattr(p,k,v) for k,v in x.model_dump().items()];db.add(p);db.commit();return x.model_dump()
-@router.get('/{code}/cal-records')
-def records(code:str,db:Session=Depends(get_db)):return list(db.scalars(select(TestRecord).where(TestRecord.record_purpose=='calibration',TestRecord.calibration_code==code).order_by(TestRecord.captured_at)))
-@router.post('/{code}/link')
+def save_point(code:str,n:int,x:PointIn,db:Session=Depends(get_db)):
+ r=run(db,code);p=point(db,r,n) or CalibrationRunPoint(run_id=r.id,point_number=n)
+ for k,v in x.model_dump().items():setattr(p,k,v)
+ db.add(p);db.commit();return x.model_dump()
+@router.get('/{code}/available-cal-records')
+def available(code:str,include_other_sessions:bool=Query(False),db:Session=Depends(get_db)):
+ r=run(db,code);linked=select(CalibrationRunAcquisition.record_id);q=select(TestRecord).where(TestRecord.record_purpose=='calibration',~TestRecord.id.in_(linked))
+ if not include_other_sessions:q=q.where(TestRecord.calibration_code==code)
+ q=q.where(TestRecord.calibration_analyte==r.analyte_mode).order_by(TestRecord.captured_at.desc()).limit(500)
+ return [rec_dict(x) for x in db.scalars(q)]
+@router.get('/{code}/builder')
+def builder(code:str,db:Session=Depends(get_db)):
+ r=run(db,code);points=[]
+ for n in range(1,r.total_points+1):
+  p=point(db,r,n);cells=[]
+  if p:
+   for a in db.scalars(select(CalibrationRunAcquisition).where(CalibrationRunAcquisition.point_id==p.id).order_by(CalibrationRunAcquisition.replicate_number)):
+    rec=db.get(TestRecord,a.record_id);cells.append({'replicate_number':a.replicate_number,'source':a.link_source,'linked_at':a.linked_at,'record':rec_dict(rec)})
+  points.append({'point_number':n,'replicates':p.replicates if p else r.default_replicates,'psa_concentration':p.psa_concentration if p else None,'zinc_concentration':p.zinc_concentration if p else None,'unit':p.unit if p else 'ug/mL','external_code':p.external_code if p else None,'cells':cells})
+ return {'code':r.code,'analyte_mode':r.analyte_mode,'lot_id':r.lot_id,'total_points':r.total_points,'default_replicates':r.default_replicates,'status':r.status,'points':points}
+@router.post('/{code}/link',status_code=201)
 def link(code:str,x:LinkIn,db:Session=Depends(get_db)):
- r=db.scalar(select(CalibrationRun).where(CalibrationRun.code==code));p=db.scalar(select(CalibrationRunPoint).where(CalibrationRunPoint.run_id==r.id,CalibrationRunPoint.point_number==x.point_number));rec=db.get(TestRecord,x.record_id)
- if not p or not rec or rec.record_purpose!='calibration':raise HTTPException(409,'Dati non compatibili')
- a=CalibrationRunAcquisition(point_id=p.id,replicate_number=x.replicate_number,record_id=rec.id,optical_psa_score=rec.optical_psa_score_0_4,optical_zinc_score=rec.optical_zinc_score_0_4);db.add(a);db.commit();return {'linked':True}
+ r=run(db,code);p=point(db,r,x.point_number);rec=db.get(TestRecord,x.record_id)
+ if not p:raise HTTPException(409,'Salva prima il punto')
+ if not rec or rec.record_purpose!='calibration':raise HTTPException(409,'Record CAL non compatibile')
+ if rec.calibration_analyte!=r.analyte_mode:raise HTTPException(409,'Analita non compatibile')
+ if db.scalar(select(CalibrationRunAcquisition).where(CalibrationRunAcquisition.point_id==p.id,CalibrationRunAcquisition.replicate_number==x.replicate_number)):raise HTTPException(409,'Cella già occupata')
+ if db.scalar(select(CalibrationRunAcquisition).where(CalibrationRunAcquisition.record_id==rec.id)):raise HTTPException(409,'Record già associato')
+ a=CalibrationRunAcquisition(point_id=p.id,replicate_number=x.replicate_number,record_id=rec.id,optical_psa_score=rec.optical_psa_score_0_4,optical_zinc_score=rec.optical_zinc_score_0_4,link_source=x.source);db.add(a);db.commit();return {'linked':True,'source':x.source}
+@router.delete('/{code}/points/{n}/replicates/{replica}/link',status_code=204)
+def unlink(code:str,n:int,replica:int,db:Session=Depends(get_db)):
+ r=run(db,code);p=point(db,r,n)
+ if not p:raise HTTPException(404,'Punto non trovato')
+ a=db.scalar(select(CalibrationRunAcquisition).where(CalibrationRunAcquisition.point_id==p.id,CalibrationRunAcquisition.replicate_number==replica))
+ if not a:raise HTTPException(404,'Collegamento non trovato')
+ db.delete(a);db.commit()
