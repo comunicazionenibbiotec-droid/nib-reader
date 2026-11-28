@@ -4,7 +4,7 @@ from datetime import datetime,timezone
 import uuid
 from fastapi import APIRouter,Depends,HTTPException,Query,status
 from pydantic import BaseModel,Field
-from sqlalchemy import select
+from sqlalchemy import or_,select
 from sqlalchemy.orm import Session
 from database import get_db
 from calibration_run_models import CalibrationRun,CalibrationRunPoint,CalibrationRunAcquisition
@@ -19,7 +19,7 @@ def run(db,code):
  return r
 def point(db,r,n):return db.scalar(select(CalibrationRunPoint).where(CalibrationRunPoint.run_id==r.id,CalibrationRunPoint.point_number==n))
 def rec_dict(x):
- raw=x.raw_record or {};return {'id':str(x.id),'sample_code':x.sample_code,'captured_at':x.captured_at,'calibration_code':x.calibration_code,'calibration_analyte':x.calibration_analyte,'replicate_number':x.replicate_number,'optical_psa_score':x.optical_psa_score_0_4,'optical_zinc_score':x.optical_zinc_score_0_4,'image_status':x.image_storage_status,'image_filename':x.image_filename,'zinc_red_excess':x.zinc_red_excess,'psa_area_t_c_ratio':x.psa_area_t_c_ratio,'raw_record':raw}
+ raw=x.raw_record or {};return {'id':str(x.id),'record_purpose':x.record_purpose,'study_code':x.study_code,'sample_code':x.sample_code,'captured_at':x.captured_at,'calibration_code':x.calibration_code,'calibration_analyte':x.calibration_analyte,'replicate_number':x.replicate_number,'optical_psa_score':x.optical_psa_score_0_4,'optical_zinc_score':x.optical_zinc_score_0_4,'image_status':x.image_storage_status,'image_filename':x.image_filename,'zinc_red_excess':x.zinc_red_excess,'psa_area_t_c_ratio':x.psa_area_t_c_ratio,'raw_record':raw}
 @router.post('',status_code=201)
 def create(x:RunIn,db:Session=Depends(get_db)):
  if db.scalar(select(CalibrationRun).where(CalibrationRun.code==x.code)):raise HTTPException(409,'Codice già esistente')
@@ -33,10 +33,14 @@ def save_point(code:str,n:int,x:PointIn,db:Session=Depends(get_db)):
  for k,v in x.model_dump().items():setattr(p,k,v)
  db.add(p);db.commit();return x.model_dump()
 @router.get('/{code}/available-cal-records')
-def available(code:str,include_other_sessions:bool=Query(False),db:Session=Depends(get_db)):
- r=run(db,code);linked=select(CalibrationRunAcquisition.record_id);q=select(TestRecord).where(TestRecord.record_purpose=='calibration',~TestRecord.id.in_(linked))
- if not include_other_sessions:q=q.where(TestRecord.calibration_code==code)
- q=q.where(TestRecord.calibration_analyte==r.analyte_mode).order_by(TestRecord.captured_at.desc()).limit(500)
+def available(code:str,include_other_sessions:bool=Query(False),include_research:bool=Query(False),db:Session=Depends(get_db)):
+ r=run(db,code)
+ linked=select(CalibrationRunAcquisition.record_id)
+ purposes=['calibration']+(['research'] if include_research else [])
+ q=select(TestRecord).where(TestRecord.record_purpose.in_(purposes),~TestRecord.id.in_(linked))
+ if not include_other_sessions:
+  q=q.where(or_(TestRecord.record_purpose=='research',TestRecord.calibration_code==code))
+ q=q.where(or_(TestRecord.record_purpose=='research',TestRecord.calibration_analyte==r.analyte_mode)).order_by(TestRecord.captured_at.desc()).limit(500)
  return [rec_dict(x) for x in db.scalars(q)]
 @router.get('/{code}/builder')
 def builder(code:str,db:Session=Depends(get_db)):
@@ -52,8 +56,9 @@ def builder(code:str,db:Session=Depends(get_db)):
 def link(code:str,x:LinkIn,db:Session=Depends(get_db)):
  r=run(db,code);p=point(db,r,x.point_number);rec=db.get(TestRecord,x.record_id)
  if not p:raise HTTPException(409,'Salva prima il punto')
- if not rec or rec.record_purpose!='calibration':raise HTTPException(409,'Record CAL non compatibile')
- if rec.calibration_analyte!=r.analyte_mode:raise HTTPException(409,'Analita non compatibile')
+ if not rec or rec.record_purpose not in {'calibration','research'}:raise HTTPException(409,'Record non compatibile')
+ if rec.record_purpose=='calibration' and rec.calibration_analyte!=r.analyte_mode:raise HTTPException(409,'Analita non compatibile')
+ if x.source=='READER' and rec.record_purpose!='calibration':raise HTTPException(409,'Il link READER richiede un record CAL')
  if db.scalar(select(CalibrationRunAcquisition).where(CalibrationRunAcquisition.point_id==p.id,CalibrationRunAcquisition.replicate_number==x.replicate_number)):raise HTTPException(409,'Cella già occupata')
  if db.scalar(select(CalibrationRunAcquisition).where(CalibrationRunAcquisition.record_id==rec.id)):raise HTTPException(409,'Record già associato')
  a=CalibrationRunAcquisition(point_id=p.id,replicate_number=x.replicate_number,record_id=rec.id,optical_psa_score=rec.optical_psa_score_0_4,optical_zinc_score=rec.optical_zinc_score_0_4,link_source=x.source);db.add(a);db.commit();return {'linked':True,'source':x.source}
