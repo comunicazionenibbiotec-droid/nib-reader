@@ -81,10 +81,14 @@ def create_database_tables() -> None:
     )
 
     Base.metadata.create_all(bind=engine)
-    if not DATABASE_URL.startswith("sqlite"):
-        from calibration_run_migration import migrate_calibration_runs_v2
-        migrate_calibration_runs_v2()
+    from calibration_run_migration import migrate_calibration_runs_v2
+    migrate_calibration_runs_v2()
 
+    from calibration_run_v3_migration import migrate_calibration_runs_v3
+    migrate_calibration_runs_v3()
+
+    from calibration_run_save_migration import migrate_calibration_run_save_columns
+    migrate_calibration_run_save_columns()
 
     with SessionLocal() as session:
         from qms_service import seed_qms_master_data
@@ -105,7 +109,6 @@ def create_database_tables() -> None:
         migrate_urine_fields()
         migrate_qms_qc_columns()
         migrate_calibration_session_columns()
-        migrate_calibration_run_columns()
 
 
 def migrate_record_classification_columns() -> None:
@@ -170,17 +173,3 @@ def migrate_calibration_session_columns() -> None:
     with engine.begin() as connection:
         for statement in statements:
             connection.execute(text(statement))
-
-
-def migrate_calibration_run_columns() -> None:
-    statements = [
-        "ALTER TABLE calibration_run_points ADD COLUMN IF NOT EXISTS manual_score INTEGER",
-        "ALTER TABLE calibration_run_acquisitions ADD COLUMN IF NOT EXISTS link_source VARCHAR(20) NOT NULL DEFAULT 'READER'",
-        "ALTER TABLE calibration_run_acquisitions ADD COLUMN IF NOT EXISTS linked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
-        "CREATE INDEX IF NOT EXISTS ix_calibration_run_acquisitions_record_id ON calibration_run_acquisitions (record_id)",
-        "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_calibration_run_points_manual_score') THEN ALTER TABLE calibration_run_points ADD CONSTRAINT ck_calibration_run_points_manual_score CHECK (manual_score IS NULL OR manual_score BETWEEN 0 AND 4); END IF; END $$",
-    ]
-    with engine.begin() as connection:
-        for statement in statements:
-            connection.execute(text(statement))
-    print("ZENPSA DB: calibration run columns migration verified", flush=True)
