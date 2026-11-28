@@ -84,6 +84,9 @@ def create_database_tables() -> None:
     from calibration_run_migration import migrate_calibration_runs_v2
     migrate_calibration_runs_v2()
 
+    from calibration_run_v3_migration import migrate_calibration_runs_v3
+    migrate_calibration_runs_v3()
+
     with SessionLocal() as session:
         from qms_service import seed_qms_master_data
         seed_qms_master_data(session)
