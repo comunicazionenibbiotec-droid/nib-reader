@@ -4,7 +4,7 @@ from datetime import datetime,timezone
 import uuid
 from fastapi import APIRouter,Depends,HTTPException,Query,status
 from pydantic import BaseModel,Field
-from sqlalchemy import or_,select
+from sqlalchemy import func,or_,select
 from sqlalchemy.orm import Session
 from database import get_db
 from calibration_run_models import CalibrationRun,CalibrationRunPoint,CalibrationRunAcquisition
@@ -13,6 +13,7 @@ router=APIRouter(prefix='/calibration-runs',tags=['calibration-runs'])
 class RunIn(BaseModel):code:str=Field(min_length=1,max_length=80);analyte_mode:str=Field(pattern='^(upsa|uzinc)$');lot_id:uuid.UUID|None=None;total_points:int=Field(ge=1,le=50);default_replicates:int=Field(ge=1,le=10)
 class PointIn(BaseModel):point_number:int=Field(ge=1,le=50);replicates:int=Field(ge=1,le=10);psa_concentration:float|None=Field(default=None,ge=0);zinc_concentration:float|None=Field(default=None,ge=0);unit:str='ug/mL';external_code:str|None=None
 class LinkIn(BaseModel):point_number:int=Field(ge=1);replicate_number:int=Field(ge=1,le=10);record_id:uuid.UUID;source:str=Field(default='READER',pattern='^(READER|MANUAL_LINK)$')
+class DeleteRunIn(BaseModel):confirm_code:str;reason:str=Field(min_length=3,max_length=500)
 def run(db,code):
  r=db.scalar(select(CalibrationRun).where(CalibrationRun.code==code))
  if not r:raise HTTPException(404,'Sessione non trovata')
@@ -24,6 +25,20 @@ def rec_dict(x):
 def create(x:RunIn,db:Session=Depends(get_db)):
  if db.scalar(select(CalibrationRun).where(CalibrationRun.code==x.code)):raise HTTPException(409,'Codice già esistente')
  r=CalibrationRun(**x.model_dump());db.add(r);db.commit();return x.model_dump()
+@router.get('')
+def list_runs(analyte:str|None=Query(None),run_status:str|None=Query(None),db:Session=Depends(get_db)):
+ q=select(CalibrationRun).order_by(CalibrationRun.updated_at.desc())
+ if analyte:q=q.where(CalibrationRun.analyte_mode==analyte)
+ if run_status:q=q.where(CalibrationRun.status==run_status)
+ output=[]
+ for r in db.scalars(q):
+  points_configured=db.scalar(select(func.count(CalibrationRunPoint.id)).where(CalibrationRunPoint.run_id==r.id)) or 0
+  links_total=db.scalar(select(func.count(CalibrationRunAcquisition.id)).join(CalibrationRunPoint,CalibrationRunAcquisition.point_id==CalibrationRunPoint.id).where(CalibrationRunPoint.run_id==r.id)) or 0
+  reader_links=db.scalar(select(func.count(CalibrationRunAcquisition.id)).join(CalibrationRunPoint,CalibrationRunAcquisition.point_id==CalibrationRunPoint.id).where(CalibrationRunPoint.run_id==r.id,CalibrationRunAcquisition.link_source=='READER')) or 0
+  manual_links=links_total-reader_links
+  output.append({'code':r.code,'analyte_mode':r.analyte_mode,'lot_id':r.lot_id,'total_points':r.total_points,'points_configured':points_configured,'default_replicates':r.default_replicates,'links_total':links_total,'reader_links':reader_links,'manual_links':manual_links,'status':r.status,'dataset_revision':r.dataset_revision,'dataset_hash':r.dataset_hash,'saved_at':r.saved_at,'created_at':r.created_at,'updated_at':r.updated_at})
+ return output
+
 @router.get('/{code}')
 def get(code:str,db:Session=Depends(get_db)):
  r=run(db,code);pts=list(db.scalars(select(CalibrationRunPoint).where(CalibrationRunPoint.run_id==r.id).order_by(CalibrationRunPoint.point_number)));return {'code':r.code,'analyte_mode':r.analyte_mode,'lot_id':r.lot_id,'total_points':r.total_points,'default_replicates':r.default_replicates,'status':r.status,'points':[{'point_number':p.point_number,'replicates':p.replicates,'psa_concentration':p.psa_concentration,'zinc_concentration':p.zinc_concentration,'unit':p.unit,'external_code':p.external_code} for p in pts]}
@@ -69,6 +84,17 @@ def unlink(code:str,n:int,replica:int,db:Session=Depends(get_db)):
  a=db.scalar(select(CalibrationRunAcquisition).where(CalibrationRunAcquisition.point_id==p.id,CalibrationRunAcquisition.replicate_number==replica))
  if not a:raise HTTPException(404,'Collegamento non trovato')
  db.delete(a);db.commit()
+
+@router.delete('/{code}')
+def delete_run(code:str,payload:DeleteRunIn,db:Session=Depends(get_db)):
+ r=run(db,code)
+ if r.status!='DRAFT':raise HTTPException(409,'Solo le sessioni DRAFT possono essere eliminate')
+ if payload.confirm_code!=code:raise HTTPException(409,'Codice di conferma non corrispondente')
+ if (r.dataset_revision or 0)>0:raise HTTPException(409,'La sessione ha revisioni salvate: usare OBSOLETE, non eliminare')
+ point_ids=select(CalibrationRunPoint.id).where(CalibrationRunPoint.run_id==r.id)
+ links=db.scalar(select(func.count(CalibrationRunAcquisition.id)).where(CalibrationRunAcquisition.point_id.in_(point_ids))) or 0
+ db.delete(r);db.commit()
+ return {'deleted':True,'code':code,'links_removed':links,'records_preserved':True,'reason':payload.reason}
 
 @router.post('/{code}/save-draft')
 def save_draft(code:str,db:Session=Depends(get_db)):
