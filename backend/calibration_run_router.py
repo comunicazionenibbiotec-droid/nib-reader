@@ -11,7 +11,7 @@ from calibration_run_models import CalibrationRun,CalibrationRunPoint,Calibratio
 from record_models import TestRecord
 router=APIRouter(prefix='/calibration-runs',tags=['calibration-runs'])
 class RunIn(BaseModel):code:str=Field(min_length=1,max_length=80);analyte_mode:str=Field(pattern='^(upsa|uzinc)$');lot_id:uuid.UUID|None=None;total_points:int=Field(ge=1,le=50);default_replicates:int=Field(ge=1,le=10)
-class PointIn(BaseModel):point_number:int=Field(ge=1,le=50);replicates:int=Field(ge=1,le=10);psa_concentration:float|None=Field(default=None,ge=0);zinc_concentration:float|None=Field(default=None,ge=0);unit:str='ug/mL';external_code:str|None=None
+class PointIn(BaseModel):point_number:int=Field(ge=1,le=50);replicates:int=Field(ge=1,le=10);psa_concentration:float|None=Field(default=None,ge=0);zinc_concentration:float|None=Field(default=None,ge=0);unit:str='ug/mL';external_code:str|None=None;manual_score:int|None=Field(default=None,ge=0,le=4)
 class LinkIn(BaseModel):point_number:int=Field(ge=1);replicate_number:int=Field(ge=1,le=10);record_id:uuid.UUID;source:str=Field(default='READER',pattern='^(READER|MANUAL_LINK)$')
 class DeleteRunIn(BaseModel):confirm_code:str;reason:str=Field(min_length=3,max_length=500)
 def run(db,code):
@@ -65,7 +65,7 @@ def builder(code:str,db:Session=Depends(get_db)):
   if p:
    for a in db.scalars(select(CalibrationRunAcquisition).where(CalibrationRunAcquisition.point_id==p.id).order_by(CalibrationRunAcquisition.replicate_number)):
     rec=db.get(TestRecord,a.record_id);cells.append({'replicate_number':a.replicate_number,'source':a.link_source,'linked_at':a.linked_at,'record':rec_dict(rec)})
-  points.append({'point_number':n,'replicates':p.replicates if p else r.default_replicates,'psa_concentration':p.psa_concentration if p else None,'zinc_concentration':p.zinc_concentration if p else None,'unit':p.unit if p else 'ug/mL','external_code':p.external_code if p else None,'cells':cells})
+  points.append({'point_number':n,'replicates':p.replicates if p else r.default_replicates,'psa_concentration':p.psa_concentration if p else None,'zinc_concentration':p.zinc_concentration if p else None,'unit':p.unit if p else 'ug/mL','external_code':p.external_code if p else None,'manual_score':p.manual_score if p else None,'cells':cells})
  return {'code':r.code,'analyte_mode':r.analyte_mode,'lot_id':r.lot_id,'total_points':r.total_points,'default_replicates':r.default_replicates,'status':r.status,'points':points}
 @router.post('/{code}/link',status_code=201)
 def link(code:str,x:LinkIn,db:Session=Depends(get_db)):
