@@ -31,6 +31,11 @@ class PointIn(BaseModel):
     manual_score: int | None = Field(default=None, ge=0, le=4)
 
 
+class CurveSelectionIn(BaseModel):
+    include_in_curve: bool
+    exclusion_reason: str | None = Field(default=None, max_length=80)
+    exclusion_note: str | None = Field(default=None, max_length=1000)
+
 class LinkIn(BaseModel):
     point_number: int = Field(ge=1)
     replicate_number: int = Field(ge=1, le=10)
@@ -124,6 +129,26 @@ def save_point(code: str, number: int, payload: PointIn, db: Session = Depends(g
     return payload.model_dump()
 
 
+@router.put('/{code}/points/{number}/curve-selection')
+def set_curve_selection(code: str, number: int, payload: CurveSelectionIn, db: Session = Depends(get_db)):
+    result = run(db, code)
+    if result.status != 'DRAFT':
+        raise HTTPException(409, 'La selezione dei punti e modificabile soltanto in DRAFT')
+    item = point(db, result, number)
+    if not item:
+        raise HTTPException(404, 'Punto non configurato')
+    if not payload.include_in_curve and not (payload.exclusion_reason or '').strip():
+        raise HTTPException(422, 'Motivazione obbligatoria per escludere il punto')
+    item.include_in_curve = payload.include_in_curve
+    item.exclusion_reason = None if payload.include_in_curve else payload.exclusion_reason.strip()
+    item.exclusion_note = None if payload.include_in_curve else (payload.exclusion_note or '').strip() or None
+    result.updated_at = datetime.now(timezone.utc)
+    db.add(item)
+    db.add(result)
+    db.commit()
+    return {'point_number': number, 'include_in_curve': item.include_in_curve,
+            'exclusion_reason': item.exclusion_reason, 'exclusion_note': item.exclusion_note}
+
 @router.get('/{code}/available-cal-records')
 def available(code: str, include_other_sessions: bool = Query(False), include_research: bool = Query(False), db: Session = Depends(get_db)):
     result = run(db, code)
@@ -151,7 +176,7 @@ def builder(code: str, db: Session = Depends(get_db)):
             for acquisition in db.scalars(select(CalibrationRunAcquisition).where(CalibrationRunAcquisition.point_id == item.id).order_by(CalibrationRunAcquisition.replicate_number)):
                 record = db.get(TestRecord, acquisition.record_id)
                 cells.append({'replicate_number': acquisition.replicate_number, 'source': acquisition.link_source, 'linked_at': acquisition.linked_at, 'record': rec_dict(record)})
-        points.append({'point_number': number, 'replicates': item.replicates if item else result.default_replicates, 'psa_concentration': item.psa_concentration if item else None, 'zinc_concentration': item.zinc_concentration if item else None, 'unit': item.unit if item else 'ug/mL', 'external_code': item.external_code if item else None, 'manual_score': item.manual_score if item else None, 'cells': cells})
+        points.append({'point_number': number, 'replicates': item.replicates if item else result.default_replicates, 'psa_concentration': item.psa_concentration if item else None, 'zinc_concentration': item.zinc_concentration if item else None, 'unit': item.unit if item else 'ug/mL', 'external_code': item.external_code if item else None, 'manual_score': item.manual_score if item else None, 'include_in_curve': item.include_in_curve if item else True, 'exclusion_reason': item.exclusion_reason if item else None, 'exclusion_note': item.exclusion_note if item else None, 'cells': cells})
     return {'code': result.code, 'analyte_mode': result.analyte_mode, 'lot_id': result.lot_id, 'total_points': result.total_points, 'default_replicates': result.default_replicates, 'status': result.status, 'points': points}
 
 
@@ -243,7 +268,7 @@ def save_draft(code: str, db: Session = Depends(get_db)):
         links = list(db.scalars(select(CalibrationRunAcquisition).where(CalibrationRunAcquisition.point_id == item.id).order_by(CalibrationRunAcquisition.replicate_number)))
         if not links:
             missing.append(f'P{number}: nessuna replica collegata')
-        rows.append({'point': number, 'concentration': concentration, 'unit': item.unit, 'score': item.manual_score, 'links': [{'replicate': link.replicate_number, 'record_id': str(link.record_id), 'source': link.link_source} for link in links]})
+        rows.append({'point': number, 'concentration': concentration, 'unit': item.unit, 'score': item.manual_score, 'include_in_curve': item.include_in_curve, 'exclusion_reason': item.exclusion_reason, 'exclusion_note': item.exclusion_note, 'links': [{'replicate': link.replicate_number, 'record_id': str(link.record_id), 'source': link.link_source} for link in links]})
     # Draft snapshots may be incomplete. Preserve the missing-data inventory.
     # Never allow this endpoint to reset an advanced calibration to DRAFT.
     if result.status != 'DRAFT':

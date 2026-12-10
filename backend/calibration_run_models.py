@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, UniqueConstraint, Uuid
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 from database import Base
 
@@ -37,6 +37,9 @@ class CalibrationRunPoint(Base):
     unit: Mapped[str] = mapped_column(String(20), default='ug/mL')
     external_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
     manual_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    include_in_curve: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default='true')
+    exclusion_reason: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    exclusion_note: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class CalibrationRunAcquisition(Base):
