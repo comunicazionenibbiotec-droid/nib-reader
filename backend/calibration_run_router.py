@@ -244,13 +244,15 @@ def save_draft(code: str, db: Session = Depends(get_db)):
         if not links:
             missing.append(f'P{number}: nessuna replica collegata')
         rows.append({'point': number, 'concentration': concentration, 'unit': item.unit, 'score': item.manual_score, 'links': [{'replicate': link.replicate_number, 'record_id': str(link.record_id), 'source': link.link_source} for link in links]})
-    if missing:
-        raise HTTPException(409, {'message': 'Dataset incompleto: bozza non salvata', 'missing': missing})
-    snapshot = {'code': result.code, 'analyte': result.analyte_mode, 'lot_id': str(result.lot_id) if result.lot_id else None, 'points': rows}
+    # Draft snapshots may be incomplete. Preserve the missing-data inventory.
+    # Never allow this endpoint to reset an advanced calibration to DRAFT.
+    if result.status != 'DRAFT':
+        raise HTTPException(409, 'Solo le sessioni DRAFT possono salvare una bozza')
+    snapshot = {'code': result.code, 'analyte': result.analyte_mode, 'lot_id': str(result.lot_id) if result.lot_id else None, 'points': rows, 'missing': missing}
     result.dataset_revision = (result.dataset_revision or 0) + 1
     result.dataset_hash = hashlib.sha256(json.dumps(snapshot, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     result.saved_at = datetime.now(timezone.utc)
     result.status = 'DRAFT'
     db.add(result)
     db.commit()
-    return {'saved': True, 'status': result.status, 'dataset_revision': result.dataset_revision, 'dataset_hash': result.dataset_hash, 'saved_at': result.saved_at}
+    return {'saved': True, 'status': result.status, 'dataset_revision': result.dataset_revision, 'dataset_hash': result.dataset_hash, 'saved_at': result.saved_at, 'complete': not bool(missing), 'missing': missing}
